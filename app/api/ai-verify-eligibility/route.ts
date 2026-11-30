@@ -3,7 +3,7 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { generateObject } from 'ai'
 import { z } from 'zod'
 import { DocumentPageChunk } from '@/types/document-understanding'
-import { loadTenderEvidence, hybridRetrieve, mapSectionChunks, documentClauseExtracts, DOC_CLAUSE_RULES, findDocumentDemand } from '@/lib/tender-evidence'
+import { loadTenderEvidence, hybridRetrieve, mapSectionChunks, documentClauseExtracts, DOC_CLAUSE_RULES, findDocumentDemand, findFinancialDemand } from '@/lib/tender-evidence'
 import { ensureDocumentIndexed, pagesToChunks } from '@/lib/document-index-store'
 import { retrieveContextForQuery } from '@/lib/document-retrieval-engine'
 import { normQuote, quoteOnPage } from '@/lib/document-verifier'
@@ -485,6 +485,68 @@ Produce the structured eligibility evaluation. List EVERY individual eligibility
       }
     }
 
+    // Deterministic safety net for the financial clauses: a turnover (incl. per-package MAAT table) or
+    // net-worth requirement stated by the tender can never be missing, "not specified" or truncated.
+    let turnoverRequiredOverride: string | undefined
+    if (tenderTextAvailable) {
+      const fin: Array<{ kind: 'turnover' | 'networth'; name: string; nameRe: RegExp; evRe: RegExp }> = [
+        { kind: 'turnover', name: 'Annual Turnover (MAAT)', nameRe: /turnover|\bmaat\b/i, evRe: /turnover|balance\s+sheet|annual\s+report|UDIN|profit\s+and\s+loss/i },
+        { kind: 'networth', name: 'Net Worth', nameRe: /net[\s-]*worth/i, evRe: /net[\s-]*worth|balance\s+sheet|UDIN|annual\s+report/i },
+      ]
+      for (const f of fin) {
+        const demand = findFinancialDemand(readableTender, evidence.docs, f.kind)
+        if (!demand) continue
+        const requirement = demand.amendedText
+          ? `${demand.text}\n\nAs amended by corrigendum p.${demand.amendedPage}: ${demand.amendedText}`
+          : demand.text
+        const rows = (breakdown as any[]).filter(r => f.nameRe.test(String(r.criteriaName || '')))
+        const weak = (t: unknown) => {
+          const s = String(t || '').trim()
+          const hasFigure = (x: string) => /\d[\d,.]*\s*(crore|cr\b|lakh|lac)/i.test(x)
+          // generic sentence ("must fulfil the financial criteria") while the clause that states the figures exists
+          const lacksFigures = f.kind === 'turnover' && hasFigure(demand.text) && !hasFigure(s)
+          return !s || /not\s+specified|not\s+stated|not\s+mentioned/i.test(s) || (s.length < 60 && demand.text.length > s.length) || lacksFigures
+        }
+        if (f.kind === 'turnover' && weak(ai.turnoverCheck?.required)) turnoverRequiredOverride = requirement
+        if (rows.length) {
+          for (const r of rows) {
+            if (!weak(r.tenderRequirement)) continue
+            r.tenderRequirement = requirement
+            r.tenderSourceDocument = demand.docName
+            r.tenderSourcePage = String(demand.page)
+            r.tenderSourceQuote = demand.quote
+            r.tenderQuoteVerified = readableTender.some(c => c.pageNumber === demand.page && c.docName === demand.docName && quoteOnPage(demand.quote, c.content))
+            if (r.evidenceSituation === 'requirement-not-in-tender') {
+              r.evidenceSituation = 'needs-manual-review'
+              if (r.status === 'Pass') r.status = 'Under Review'
+            }
+            r.isMandatory = true
+          }
+          continue
+        }
+        const evHit = bidderChunks.find(c => f.evRe.test(c.content))
+        const quoteOk = readableTender.some(c => c.pageNumber === demand.page && c.docName === demand.docName && quoteOnPage(demand.quote, c.content))
+        breakdown.push({
+          criteriaName: f.name,
+          status: evHit ? 'Under Review' : 'Fail',
+          tenderRequirement: requirement,
+          tenderSourceDocument: demand.docName,
+          tenderSourcePage: String(demand.page),
+          tenderSourceQuote: demand.quote,
+          userSubmitted: evHit ? `${evHit.docName}, Page ${evHit.pageNumber}` : 'Not uploaded',
+          bidderSourceQuote: '',
+          comparisonResult: evHit
+            ? `The tender demands this (see requirement). A bidder document that may relate to it was uploaded, but the figures were not compared automatically – manual verification required.`
+            : `The tender demands this but no uploaded document shows it.`,
+          evidenceSituation: evHit ? 'needs-manual-review' : 'document-not-uploaded',
+          rejectionReason: evHit ? null : `${f.name} demanded by the tender but no supporting document uploaded`,
+          isMandatory: demand.mandatory,
+          tenderQuoteVerified: quoteOk,
+          bidderQuoteVerified: false,
+        } as any)
+      }
+    }
+
     const unverifiedQuotes = breakdown.filter((r: any) => r.tenderSourceQuote && !r.tenderQuoteVerified).length
     if (unverifiedQuotes > 0) {
       warnings.push(`${unverifiedQuotes} tender requirement quote(s) returned by the AI were not found on the cited tender page.`)
@@ -527,6 +589,7 @@ Produce the structured eligibility evaluation. List EVERY individual eligibility
         scoreDetail,
         summary: finalSummary,
         criteriaBreakdown: breakdown,
+        ...(turnoverRequiredOverride ? { turnoverCheck: { ...ai.turnoverCheck, required: turnoverRequiredOverride } } : {}),
         insufficientInfoNotes: [ai.insufficientInfoNotes, ...warnings].filter(Boolean).join(' ') || undefined,
         evidenceAudit: {
           tenderDocument: tenderDocStatus,
@@ -536,7 +599,7 @@ Produce the structured eligibility evaluation. List EVERY individual eligibility
         aiEvaluationRan: !aiFailed,
         verifiedAt: new Date().toISOString(),
         tenderRequirements: {
-          turnover: ai.turnoverCheck?.required,
+          turnover: turnoverRequiredOverride || ai.turnoverCheck?.required,
           experience: ai.experienceCheck?.required,
         },
       },

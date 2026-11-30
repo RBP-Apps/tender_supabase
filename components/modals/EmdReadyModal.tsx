@@ -152,6 +152,38 @@ export function EmdReadyModal({
   const [amount, setAmount] = useState(parseAmountToNumeric(autoFetched.amount))
   const [deptAccount, setDeptAccount] = useState<BankAccountDetails>(autoFetched.departmentAccount)
   const [selfAccount, setSelfAccount] = useState<BankAccountDetails>(initialSelfAccount)
+  // Package selection / fee toggle (unset selection = all packages, fee included: legacy behaviour)
+  const emdPackages = (tender.bid?.packages || []).filter(p => p.emdLakh && parseFloat(p.emdLakh) > 0)
+  const [selPkgCodes, setSelPkgCodes] = useState<string[]>(
+    tender.emdReady?.selectedPackageCodes?.length
+      ? tender.emdReady.selectedPackageCodes
+      : emdPackages.map(p => p.code)
+  )
+  const [emdPlusFee, setEmdPlusFee] = useState<boolean>(tender.emdReady?.emdPlusFee !== false)
+  const [pkgSource, setPkgSource] = useState<string | null>(null)
+  const recomputeEmd = (codes: string[], plusFee: boolean) => {
+    setSelPkgCodes(codes)
+    setEmdPlusFee(plusFee)
+    if (!codes.length) {
+      // nothing selected: do not fall back to "all packages"
+      setAmount('')
+      setPkgSource('No package selected')
+      return
+    }
+    const r = autoFetchEmdDetails({
+      ...tender,
+      emdReady: {
+        ...(tender.emdReady || { departmentAccount: deptAccount, selfAccount, utrNumber: '', date: '' }),
+        amount: '',
+        selectedPackageCodes: codes,
+        emdPlusFee: plusFee,
+      },
+    })
+    if (r.amountStatus === 'auto-fetched') {
+      setAmount(parseAmountToNumeric(r.amount))
+      setPkgSource(r.amountSource)
+    }
+  }
   const [selectedSelfIndex, setSelectedSelfIndex] = useState<number>(selfAccounts.length > 0 ? 0 : -1)
   const [saveSelfConfig, setSaveSelfConfig] = useState(false)
   const [utrNumber, setUtrNumber] = useState(tender.emdReady?.utrNumber || '')
@@ -1036,12 +1068,14 @@ Format your response in structured markdown:
 
     const emdData: EmdReadyData = {
       amount: amount.trim(),
-      amountSource: autoFetched.amountSource,
+      amountSource: pkgSource ?? autoFetched.amountSource,
       departmentAccount: { ...deptAccount },
       selfAccount: { ...selfAccount },
       utrNumber: utrNumber.trim(),
       date: date.trim(),
       remarks: remarks.trim(),
+      selectedPackageCodes: emdPackages.length ? selPkgCodes : undefined,
+      emdPlusFee,
       completedAt: nowIso,
       completedBy: 'Bid Manager',
       history: [historyEntry, ...existingHistory],
@@ -1379,13 +1413,50 @@ Format your response in structured markdown:
                       <span>
                         {extractedEmd?.pageRef
                           ? `${selectedDocItem?.name} (${extractedEmd.pageRef})`
-                          : autoFetched.amountSource}
+                          : pkgSource ?? autoFetched.amountSource}
                       </span>
                     </div>
                     {autoFetched.amountStatus === 'not-found' && !extractedEmd?.amount && (
                       <span className="text-amber-700 font-medium text-[10px]">Manual Input Required</span>
                     )}
                   </div>
+
+                  {emdPackages.length > 0 && !isViewOnly && (
+                    <div className="p-2 mb-2.5 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-700 space-y-1">
+                      <div className="font-semibold text-slate-800">Packages you are bidding for</div>
+                      {emdPackages.map(p => (
+                        <label key={p.code} className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selPkgCodes.includes(p.code)}
+                            onChange={e =>
+                              recomputeEmd(
+                                e.target.checked
+                                  ? [...selPkgCodes, p.code]
+                                  : selPkgCodes.filter(c => c !== p.code),
+                                emdPlusFee
+                              )
+                            }
+                          />
+                          <span>
+                            {p.code}
+                            {p.region ? ` - ${p.region}` : ''} ({p.emdLakh} Lakh)
+                          </span>
+                        </label>
+                      ))}
+                      <label className="flex items-center gap-2 cursor-pointer pt-1">
+                        <input
+                          type="checkbox"
+                          checked={emdPlusFee}
+                          onChange={e => recomputeEmd(selPkgCodes, e.target.checked)}
+                        />
+                        <span>EMD and tender fee paid as one transaction</span>
+                      </label>
+                      {selPkgCodes.length >= 2 && (
+                        <div className="text-amber-700">Check the tender for packages that cannot be bid together.</div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="relative space-y-1">
                     <input

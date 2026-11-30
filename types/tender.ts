@@ -365,6 +365,10 @@ export interface EmdReadyData {
   completedBy?: string
   history?: EmdReadyHistoryEntry[]
   generatedDocument?: EmdGeneratedDocumentInfo
+  /** Package codes the bidder bids for. Unset = all packages (legacy behaviour). */
+  selectedPackageCodes?: string[]
+  /** true/unset = tender fee added to the EMD amount (one transaction); false = paid separately. */
+  emdPlusFee?: boolean
 }
 
 export interface PortalUploadDocumentItem {

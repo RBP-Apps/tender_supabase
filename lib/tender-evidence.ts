@@ -222,3 +222,188 @@ export function findDocumentDemand(
   }
   return null
 }
+
+// ── Financial clauses (turnover / net worth) ────────────────────────────────────────────
+// A per-package MAAT table or a "net worth must be positive" clause must never be dropped by
+// the model, so the eligibility route finds them deterministically from the tender's own text.
+
+export interface FinancialDemand {
+  docName: string
+  page: number
+  /** compact verbatim text (<= ~1800 chars) of the clause, including every table row */
+  text: string
+  /** the verbatim part of `text` that can be checked against the page with quoteOnPage */
+  quote: string
+  mandatory: boolean
+  /** an amended version of the same clause found in a corrigendum (only when it differs from the tender's) */
+  amendedText?: string
+  amendedPage?: number
+  amendedDocName?: string
+}
+
+const FIN_TURN = /(minimum\s+average\s+annual\s+turnover|average\s+annual\s+turnover|\bMAAT\b|annual\s+turn\s*over)/i
+const FIN_AMOUNT = /(?:Rs\.?|₹|INR)\s*\d[\d\s.,]*?\s*(?:Crores?|Cr\b\.?|Lakhs?|Lacs?)/gi
+const FIN_NW = /net[\s-]*worth/gi
+const FIN_NW_DEMAND = /\bpositive\b|minimum\s+net[\s-]*worth|net[\s-]*worth\s+(?:of|not\s+less\s+than|at\s+least)\s+(?:Rs\.?|₹)\s*\d/i
+const FIN_MAX = 1800
+
+type FinPage = { docName: string; page: number; text: string }
+
+function finPages(chunks: DocumentPageChunk[], docs: Array<Pick<IndexedDocument, 'docName' | 'role'>>, role: 'tender' | 'corrigendum'): FinPage[] {
+  return chunks
+    .filter(c => c.pageNumber && !c.content.startsWith('[EXTRACTION FAILED') && docs.some(d => d.role === role && d.docName === c.docName))
+    .map(c => ({ docName: c.docName, page: c.pageNumber as number, text: c.content.replace(/\s+/g, ' ').trim() }))
+    .sort((a, b) => (a.docName === b.docName ? a.page - b.page : a.docName.localeCompare(b.docName)))
+}
+
+/** Largest run of consecutive "Rs. N Crore"-style amounts that sit close together (a table column). */
+function amountTable(text: string, gap = 90): { start: number; end: number; count: number; nums: string[] } | null {
+  const re = new RegExp(FIN_AMOUNT.source, 'gi')
+  const ms: Array<{ s: number; e: number; n: string }> = []
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) ms.push({ s: m.index, e: m.index + m[0].length, n: (m[0].match(/\d[\d\s.,]*/)?.[0] || '').replace(/\s+/g, '') })
+  let best: { i: number; j: number } | null = null
+  let i = 0
+  while (i < ms.length) {
+    let j = i
+    while (j + 1 < ms.length && ms[j + 1].s - ms[j].e <= gap) j++
+    if (!best || j - i > best.j - best.i) best = { i, j }
+    i = j + 1
+  }
+  if (!best) return null
+  const a = ms[best.i]
+  const b = ms[best.j]
+  // include the table header (Sl. No. / Package / Region ...) that sits just before the first row
+  const from = Math.max(0, a.s - 320)
+  const before = text.slice(from, a.s)
+  const hm = before.match(/(?:Sl\.?\s*No\.?|S\.\s*No\.?|Package\s*No\.?|Lot\s*No\.?|Minimum\s+Average\s+Annual\s+Turnover[^.]{0,40}(?:Audited\s+FY|FY))/i)
+  const start = hm ? from + (hm.index || 0) : Math.max(0, a.s - 60)
+  return { start, end: b.e, count: best.j - best.i + 1, nums: ms.slice(best.i, best.j + 1).map(x => x.n) }
+}
+
+function trimWindow(s: string, max: number): string {
+  if (s.length <= max) return s
+  const cut = s.slice(0, max)
+  const k = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '))
+  return (k > max * 0.5 ? cut.slice(0, k + 1) : cut).trim()
+}
+
+type TurnHit = { text: string; quote: string; nums: string[] }
+
+function turnoverOnPage(p: FinPage): TurnHit | null {
+  if (!FIN_TURN.test(p.text)) return null
+  const tbl = amountTable(p.text)
+  if (tbl && tbl.count >= 2) {
+    // the table must belong to a turnover clause (turnover wording shortly before it, or in its header)
+    const ctx = p.text.slice(Math.max(0, tbl.start - 1500), tbl.end)
+    if (FIN_TURN.test(ctx)) {
+      const table = p.text.slice(tbl.start, tbl.end).trim()
+      return { text: table.slice(0, FIN_MAX), quote: table, nums: tbl.nums }
+    }
+  }
+  // single requirement: a figure right after the turnover wording
+  const re = new RegExp(FIN_TURN.source, 'gi')
+  let m: RegExpExecArray | null
+  while ((m = re.exec(p.text))) {
+    const w = p.text.slice(m.index, m.index + 380)
+    const am = new RegExp(FIN_AMOUNT.source, 'i').exec(w)
+    if (!am) continue
+    const t = p.text.slice(Math.max(0, m.index - 40), m.index + 380).trim()
+    return { text: t, quote: t, nums: [(am[0].match(/\d[\d\s.,]*/)?.[0] || '').replace(/\s+/g, '')] }
+  }
+  return null
+}
+
+function networthWindows(p: FinPage): string[] {
+  const out: string[] = []
+  const re = new RegExp(FIN_NW.source, 'gi')
+  let m: RegExpExecArray | null
+  let lastEnd = -1
+  while ((m = re.exec(p.text))) {
+    if (m.index < lastEnd) continue
+    const head = p.text.slice(m.index, m.index + 300)
+    if (/shall\s+be\s+as\s+follows|formula|^net[\s-]*worth\)?\s+(?:as\s+(?:indicated|specified)|shall\s+be\s+evaluated)/i.test(head) || !FIN_NW_DEMAND.test(head)) continue
+    // start at the clause marker just before ("II. Net-Worth:") when present
+    const pre = p.text.slice(Math.max(0, m.index - 6), m.index).match(/(?:[IVX]+|[a-z0-9])\.\s*$/)
+    const s = pre ? m.index - pre[0].length : m.index
+    // stop at a page footer / the next table so the window holds only the net-worth clause
+    const raw = p.text.slice(s, s + 800).split(/\s*Page\s+\d+\s+of\s+\d+|\s+S(?:l)?\.?\s*N\s*o\.?\s+[A-Z]/i)[0]
+    const t = trimWindow(raw, 800).trim()
+    out.push(t)
+    lastEnd = m.index + t.length
+  }
+  return out
+}
+
+const finWords = (s: string) => new Set(s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter(w => w.length > 2))
+function jaccard(a: string, b: string): number {
+  const x = finWords(a)
+  const y = finWords(b)
+  if (!x.size || !y.size) return 0
+  let i = 0
+  x.forEach(w => { if (y.has(w)) i++ })
+  return i / (x.size + y.size - i)
+}
+
+/**
+ * Deterministically find the tender's own turnover (MAAT, incl. every per-package table row) or
+ * net-worth clause. Tender-map eligibility/checklist pages are searched first, then the whole
+ * tender. If a corrigendum carries a different version of the clause it is returned as amendedText.
+ */
+export function findFinancialDemand(
+  chunks: DocumentPageChunk[],
+  docs: Array<Pick<IndexedDocument, 'docName' | 'role'>>,
+  kind: 'turnover' | 'networth'
+): FinancialDemand | null {
+  const tender = finPages(chunks, docs, 'tender')
+  if (!tender.length) return null
+  const mapKeys = new Set(mapSectionChunks(chunks, ['eligibility', 'checklist'], docs, 8).map(c => `${c.docName}#${c.pageNumber}`))
+  const ordered = [...tender.filter(p => mapKeys.has(`${p.docName}#${p.page}`)), ...tender.filter(p => !mapKeys.has(`${p.docName}#${p.page}`))]
+  const corr = finPages(chunks, docs, 'corrigendum')
+
+  if (kind === 'turnover') {
+    let found: { p: FinPage; r: TurnHit } | null = null
+    for (const p of ordered) {
+      const r = turnoverOnPage(p)
+      if (r) { found = { p, r }; break }
+    }
+    if (!found) return null
+    const out: FinancialDemand = { docName: found.p.docName, page: found.p.page, text: found.r.text, quote: found.r.quote, mandatory: true }
+    const base = found.r.nums.join('|')
+    const amended: Array<{ p: FinPage; r: TurnHit }> = []
+    for (const p of corr) {
+      const r = turnoverOnPage(p)
+      if (r && r.nums.join('|') !== base) amended.push({ p, r })
+    }
+    if (amended.length) {
+      out.amendedText = amended.map(a => a.r.text).join(' | ').slice(0, FIN_MAX)
+      out.amendedPage = amended[0].p.page
+      out.amendedDocName = amended[0].p.docName
+    }
+    return out
+  }
+
+  let foundNw: { p: FinPage; t: string } | null = null
+  for (const p of ordered) {
+    const w = networthWindows(p)
+    if (w.length) { foundNw = { p, t: w[0] }; break }
+  }
+  if (!foundNw) return null
+  const out: FinancialDemand = { docName: foundNw.p.docName, page: foundNw.p.page, text: foundNw.t, quote: foundNw.t, mandatory: true }
+  const tenderWins = tender.flatMap(p => networthWindows(p))
+  const amendedWins: Array<{ p: FinPage; t: string }> = []
+  for (const p of corr) {
+    for (const t of networthWindows(p)) {
+      if (tenderWins.some(tw => jaccard(tw, t) >= 0.8)) continue
+      if (amendedWins.some(a => jaccard(a.t, t) >= 0.8)) continue
+      amendedWins.push({ p, t })
+    }
+  }
+  // corrigenda are often scanned (OCR noise), so every differing version is kept rather than guessing one
+  if (amendedWins.length) {
+    out.amendedText = amendedWins.map(a => a.t).join(' | ').slice(0, FIN_MAX)
+    out.amendedPage = amendedWins[0].p.page
+    out.amendedDocName = amendedWins[0].p.docName
+  }
+  return out
+}

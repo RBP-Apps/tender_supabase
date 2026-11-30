@@ -656,6 +656,8 @@ export function mapDbRowToTender(row: any): Tender {
         if (!emdReady.generatedDocument && parsedEmd.generatedDocument) {
           emdReady.generatedDocument = parsedEmd.generatedDocument
         }
+        if (parsedEmd.selectedPackageCodes) emdReady.selectedPackageCodes = parsedEmd.selectedPackageCodes
+        if (typeof parsedEmd.emdPlusFee === 'boolean') emdReady.emdPlusFee = parsedEmd.emdPlusFee
       } else {
         emdReady = parsedEmd
       }
@@ -1546,6 +1548,8 @@ export async function saveTenderToSupabase(tender: Tender): Promise<void> {
             completedAt: emd.completedAt,
             completedBy: emd.completedBy,
             generatedDocument: emd.generatedDocument,
+            selectedPackageCodes: emd.selectedPackageCodes,
+            emdPlusFee: emd.emdPlusFee,
           }),
           mime_type: 'application/json',
           source: 'system-snapshot',

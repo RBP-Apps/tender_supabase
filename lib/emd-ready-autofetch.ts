@@ -119,7 +119,12 @@ export function autoFetchEmdDetails(tender: Tender): EmdAutoFetchResult {
     } else {
       // 3. Check original Tender Packages EMD
       const packages = tender.bid?.packages || []
-      const pkgsWithEmd = packages.filter(p => p.emdLakh && parseFloat(p.emdLakh) > 0)
+      const selCodes = tender.emdReady?.selectedPackageCodes
+      const hasSel = Array.isArray(selCodes) && selCodes.length > 0
+      const pkgsWithEmd = packages.filter(
+        p => p.emdLakh && parseFloat(p.emdLakh) > 0 && (!hasSel || selCodes!.includes(p.code))
+      )
+      const addFee = tender.emdReady?.emdPlusFee !== false
 
       if (pkgsWithEmd.length > 0) {
         const totalLakh = pkgsWithEmd.reduce((sum, p) => sum + (parseFloat(p.emdLakh) || 0), 0)
@@ -128,13 +133,15 @@ export function autoFetchEmdDetails(tender: Tender): EmdAutoFetchResult {
         // Many tenders (e.g. CREDA) require EMD + bid-document fee (incl. GST) as ONE transaction.
         // The fee comes from the tender's own extracted "fee + GST" value.
         const feeMatch = (tender.bid?.tenderFeePlusGst || '').replace(/,/g, '').match(/\d+(?:\.\d+)?/)
-        const feeRupees = feeMatch ? Math.round(parseFloat(feeMatch[0])) : 0
+        const feeRupees = feeMatch && addFee ? Math.round(parseFloat(feeMatch[0])) : 0
         const inr = (n: number) => `Rs. ${n.toLocaleString('en-IN')}`
         amount = String(emdRupees + feeRupees)
         amountStatus = 'auto-fetched'
         amountSource = feeRupees
           ? `Tender: EMD ${inr(emdRupees)} + Bid Document Fee incl. GST ${inr(feeRupees)} = ${inr(emdRupees + feeRupees)} (single transaction – edit if this tender pays them separately)`
-          : 'Original Tender Bid Packages (NIT Document)'
+          : hasSel
+            ? `Selected package(s) ${pkgsWithEmd.map(p => p.code || 'Pkg').join(', ')}: EMD ${inr(emdRupees)}${addFee ? '' : ' (tender fee paid separately)'}`
+            : 'Original Tender Bid Packages (NIT Document)'
         pageClauseRef = `Package(s): ${pkgsWithEmd.map(p => `${p.code || 'Pkg'} (${p.emdLakh}L)`).join(', ')}${feeRupees ? ` + fee ${inr(feeRupees)}` : ''}`
       } else if (tender.bid?.tenderFeePerPackage && tender.bid.tenderFeePerPackage.trim()) {
         // Check tender fee / fee clause
