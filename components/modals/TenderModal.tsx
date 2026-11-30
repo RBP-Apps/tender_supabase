@@ -555,7 +555,9 @@ export function TenderModal({
           const norm = (s: string) => s.toLowerCase().replace(/region/g, '').replace(/[^a-z0-9]+/g, '')
           let hit = 0
           updatedBid.packages = (updatedBid.packages || []).map(p => {
-            const pair = pairs.find(q => norm(q.key) === norm(p.code) || norm(q.key) === norm(p.region) || norm(q.key).includes(norm(p.code)) || (norm(p.region).length > 3 && norm(q.key).includes(norm(p.region))))
+            // the corrigendum says "Package-1" while the extracted code may be "P-1": also match on the package number
+            const num = (s: string) => (s.match(/\d+/) || [''])[0]
+            const pair = pairs.find(q => norm(q.key) === norm(p.code) || norm(q.key) === norm(p.region) || (norm(p.region).length > 3 && norm(q.key).includes(norm(p.region))) || (!!num(q.key) && num(q.key) === num(p.code)))
             if (!pair) return p
             hit++
             return { ...p, emdLakh: pair.lakh }
