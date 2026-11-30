@@ -7,9 +7,13 @@ import type { PageText } from '@/lib/tender-validation-agent'
 
 export type SectionKey = 'eligibility' | 'emdFee' | 'checklist' | 'sampleTest' | 'technicalSpec' | 'datesSubmission' | 'paymentTerms' | 'documentClauses'
 
+// "Annexure-03", "Annexure K", "Format-7", "Schedule B", "Appendix-2", "Proforma 4"
+const LABEL_RE = /\b(annexure|annex|format|schedule|appendix|proforma|pro-forma)[\s\-–:._]*(?:no\.?\s*)?(\d{1,2}|[A-Za-z])(?![A-Za-z0-9])/i
+
 export interface AnnexureEntry {
-  label: string // e.g. "Annexure-03"
-  number: number
+  label: string // e.g. "Annexure-03", "Format-07", "Annexure-K"
+  key: string // normalised lookup key, e.g. "annexure-k", "format-7"
+  number: number // numeric id, 0 for lettered ones
   title: string
   page: number
   pages: number[] // the format may run over consecutive pages
@@ -26,7 +30,7 @@ export interface TenderMap {
 const SECTION_KEYWORDS: Record<SectionKey, string[]> = {
   eligibility: ['eligibility', 'eligible bidder', 'turnover', 'net worth', 'similar work', 'experience', 'licence', 'license', 'registration', 'debarred', 'blacklist', 'qualification'],
   emdFee: ['earnest money', 'emd', 'bid document fee', 'tender fee', 'neft', 'rtgs', 'transaction', 'bank guarantee'],
-  checklist: ['check list', 'checklist', 'documents to be uploaded', 'documents to be submitted', 'envelope', 'scanned copy', 'cover-1', 'cover 1'],
+  checklist: ['check list', 'checklist', 'documents to be uploaded', 'documents to be submitted', 'documents required', 'envelope', 'scanned copy', 'cover-1', 'cover 1', 'covering letter', 'power of attorney', 'techno-commercial', 'techno commercial', 'technical bid', 'to be submitted', 'prescribed format', 'documentary evidence'],
   sampleTest: ['test report', 'type test', 'nabl', 'sample', 'bis', 'iso', 'manufacturer authori', 'maf', 'oem'],
   technicalSpec: ['technical specification', 'specification of', 'as per is', 'iec', 'make', 'gauge', 'mm', 'rating'],
   datesSubmission: ['last date', 'due date', 'pre-bid', 'opening of', 'submission of bid', 'validity of bid'],
@@ -42,6 +46,17 @@ const count = (text: string, k: string) => {
     i = text.indexOf(k, i + k.length)
   }
   return n
+}
+
+/** Page text is often flattened to one line: keep the leading heading only. */
+function cleanTitle(raw: string): string {
+  let t = raw.split(/\s*[\(\[]|\s{2,}|\s+SN\s|\s\d+[.)]\s|\s*(?:Page|Sl\.?)\s/)[0].trim()
+  const words = t.split(/\s+/)
+  // an ALL-CAPS heading followed by normal text: keep only the caps run
+  let i = 0
+  while (i < words.length && (words[i] === words[i].toUpperCase() || /^(of|and|for|the|to|in)$/i.test(words[i]))) i++
+  if (i >= 2 && i < words.length) t = words.slice(0, i).join(' ')
+  return t.slice(0, 70)
 }
 
 export function buildTenderMap(pages: PageText[]): TenderMap {
@@ -60,19 +75,32 @@ export function buildTenderMap(pages: PageText[]): TenderMap {
     sections[key] = { pages: scored.map(s => s.page).sort((a, b) => a - b), hits: scored.reduce((n, s) => n + s.hits, 0) }
   }
 
-  // Annexure index: a page "opens" an annexure when the label sits at the top of the page text.
-  const found = new Map<number, AnnexureEntry>()
+  // Annexure / Format / Schedule index: a page "opens" one when its label sits at the top of the page text.
+  // Tenders number them 1,2,3 or A,B,C and call them Annexure, Format, Schedule, Appendix, Proforma...
+  const found = new Map<string, AnnexureEntry>()
   for (const p of readable) {
-    if ((p.text.toLowerCase().match(/annexure/g) || []).length > 6) continue // table of contents / list page
-    const head = p.text.slice(0, 260)
-    const m = head.match(/annexure[\s\-–:]*0?(\d{1,2})\b\s*[:\-–]*\s*([^.]{3,90})/i)
+    const low = p.text.toLowerCase()
+    if ((low.match(/annexure|format-|format \d/g) || []).length > 6) continue // table of contents / list page
+    const head = p.text.slice(0, 300)
+    const m = LABEL_RE.exec(head)
     if (!m) continue
-    const number = Number(m[1])
-    if (found.has(number)) {
-      found.get(number)!.pages.push(p.page)
+    const kind = m[1].toLowerCase().replace(/^pro-?forma$/, 'proforma').replace(/^annex$/, 'annexure')
+    const id = m[2]
+    if (/^[a-z]$/.test(id)) continue // a lowercase letter is ordinary prose ("format a ..."), not a label
+    // a letter id must be separated from the keyword ("ANNEXURE-K", "Annexure K"), else it is just a plural ("FORMATS", "ANNEXURES")
+    if (/^[A-Za-z]$/.test(id) && m[0].length === m[1].length + 1) continue
+    const isNum = /^\d+$/.test(id)
+    const norm = isNum ? String(Number(id)) : id.toUpperCase()
+    const key = `${kind}-${norm}`
+    if (found.has(key)) {
+      found.get(key)!.pages.push(p.page)
       continue
     }
-    found.set(number, { label: `Annexure-${String(number).padStart(2, '0')}`, number, title: m[2].replace(/\s+/g, ' ').split(/\s*[\(\[]|\s{2,}|\s+SN\s/)[0].trim().slice(0, 70), page: p.page, pages: [p.page] })
+    // Title: rest of the label's line, else the next non-empty line.
+    const rest = head.slice(m.index + m[0].length).split('\n').map(s => s.replace(/^[\s:\-–.]+/, '').trim())
+    const title = rest.map(cleanTitle).find(s => s.length >= 3) || ''
+    const label = `${kind[0].toUpperCase()}${kind.slice(1)}-${isNum ? norm.padStart(2, '0') : norm}`
+    found.set(key, { label, key, number: isNum ? Number(norm) : 0, title, page: p.page, pages: [p.page] })
   }
 
   return {
@@ -80,13 +108,20 @@ export function buildTenderMap(pages: PageText[]): TenderMap {
     readablePages: readable.length,
     scanned: readable.length === 0,
     sections,
-    annexures: [...found.values()].sort((a, b) => a.number - b.number),
+    annexures: [...found.values()].sort((a, b) => a.page - b.page),
   }
 }
 
-/** Pages for an annexure named in free text ("Annexure-03", "annexure 3"), if the map knows it. */
+/** Pages for an annexure/format named in free text ("Annexure-03", "Annexure K", "Format-7"), if the map knows it. */
 export function annexurePages(map: TenderMap, text: string): number[] {
-  const n = text.match(/annexure[\s\-–:]*0?(\d{1,2})\b/i)?.[1]
-  if (!n) return []
-  return map.annexures.find(a => a.number === Number(n))?.pages || []
+  const re = new RegExp(LABEL_RE.source, 'gi')
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) {
+    const kind = m[1].toLowerCase().replace(/^pro-?forma$/, 'proforma').replace(/^annex$/, 'annexure')
+    const id = /^\d+$/.test(m[2]) ? String(Number(m[2])) : m[2].toUpperCase()
+    if (/^[a-z]$/.test(m[2])) continue
+    const hit = map.annexures.find(a => a.key === `${kind}-${id}`)
+    if (hit) return hit.pages
+  }
+  return []
 }

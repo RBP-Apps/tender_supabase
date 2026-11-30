@@ -68,7 +68,7 @@ const SCALAR_FIELDS: FieldSpec[] = [
   { key: 'turnoverRequirement', label: 'Turnover requirement', ask: 'Turnover eligibility requirement, verbatim as far as possible', keywords: ['turnover', 'turn over', 'net worth', 'financial year', 'annual'] },
 ]
 
-const COMPONENT_KEYWORDS = ['make', 'approved make', 'bis', 'is 14286', 'iec 61215', 'standard', 'technical specification', 'technical specification of', 'specification of', 'almm', 'specification', 'compliance', 'acdb', 'dcdb', 'cable', 'earthing', 'schedule of', 'bill of quantit']
+const COMPONENT_KEYWORDS = ['make', 'approved make', 'bis', 'is 14286', 'iec 61215', 'standard', 'technical specification', 'technical specification of', 'specification of', 'almm', 'specification', 'compliance', 'acdb', 'dcdb', 'cable', 'earthing', 'schedule of', 'bill of quantit', 'make proposed', 'proposed components', 'technical compliance', 'test report submitted', 'junction box', 'inverter']
 const EMD_KEYWORDS = ['emd', 'earnest money', 'bid security', 'lakh', 'rs.']
 const BANK_KEYWORDS = ['ifsc', 'account no', 'bank', 'neft', 'rtgs', 'beneficiary']
 
@@ -90,6 +90,8 @@ export async function extractPdfPageTexts(bytes: Uint8Array): Promise<PageText[]
   }
 }
 
+// A components table with only a couple of rows is almost always a truncated read of a longer table.
+const THIN_COMPONENTS = 5
 const isBlank = (v: unknown) => v == null || (typeof v === 'string' && !v.trim())
 
 /** Which checked fields are still empty after pass 1. */
@@ -98,7 +100,7 @@ function emptyFieldKeys(x: TenderExtraction): { scalars: FieldSpec[]; components
   const b = x.beneficiaryBank
   return {
     scalars,
-    components: !x.technicalComponents?.length,
+    components: (x.technicalComponents?.length || 0) < THIN_COMPONENTS,
     packages: !x.packages?.length,
     emd: !!x.packages?.length && x.packages.some(p => isBlank(p.emdLakh)),
     bank: !b || isBlank(b.accountNo) || isBlank(b.ifsc),
@@ -265,7 +267,8 @@ export async function validateAndFillExtraction(opts: {
             recoveredScalar.set(spec.key, { key: spec.key, label: spec.label, status: 'recovered', page: f.page, evidence: f.quote })
           }
           if (job.components && output.technicalComponents?.length && output.componentsQuote && output.componentsPage && quoteOnPage(output.componentsQuote, pageText(output.componentsPage))) {
-            x.technicalComponents = output.technicalComponents
+            // keep the richer list: a thin pass-1 list is only replaced by a longer verified one
+            if (output.technicalComponents.length > (x.technicalComponents?.length || 0)) x.technicalComponents = output.technicalComponents
             compReport = { key: 'technicalComponents', label: compLabel, status: 'recovered', page: output.componentsPage, evidence: output.componentsQuote }
           }
           if (job.packages && output.packages?.length && output.packagesQuote && output.packagesPage && quoteOnPage(output.packagesQuote, pageText(output.packagesPage))) {
@@ -305,6 +308,62 @@ export async function validateAndFillExtraction(opts: {
     if (before.bank) reports.push({ key: 'beneficiaryBank', label: bankLabel, status: 'missing' })
   }
 
+  // Per-package requirements (experience / turnover / technical) must list every package, not one "e.g." example.
+  if (!scanned && (x.packages?.length || 0) >= 3) {
+    // letters+digits only, so "Package-1", "Package 1" and "Package‑1" (non-ASCII hyphen) all match
+    const toks = (s: string) => ` ${(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `
+    const regionKey = (p: { code: string; region: string }) => toks((p.region || '').replace(/\s*region$/i, ''))
+    const covered = (text: string | null) => {
+      const t = toks(text || '')
+      return x.packages.filter((p, i) => {
+        const rk = regionKey(p)
+        const ck = toks(p.code)
+        // the tender may call it "Package-1" while the extracted code is "P-1": match on the number too
+        const n = (p.code.match(/\d+/) || [String(i + 1)])[0]
+        const byNumber = ['package', 'pkg', 'p', 'lot', 'region'].some(w => t.includes(` ${w} ${n} `))
+        return (rk.trim().length >= 4 && t.includes(rk)) || (ck.trim().length > 0 && t.includes(ck)) || byNumber
+      }).length
+    }
+    const need = Math.ceil(x.packages.length / 2)
+    const thin = (['experienceRequirement', 'turnoverRequirement', 'technicalRequirement'] as const).filter(k => !!(x as any)[k] && covered((x as any)[k]) < need)
+    if (thin.length) {
+      try {
+        const eligPages = new Set([...tenderMap.sections.eligibility.pages.slice(0, 6), ...pickPages(readable, ['minimum aggregate', 'turnover', 'net worth', 'experience', 'maat'], 4).map(p => p.page)])
+        const chosen = readable.filter(p => eligPages.has(p.page)).sort((a, b) => a.page - b.page).slice(0, 9)
+        const list = x.packages.map(p => `${p.code}: ${p.region}`).join('; ')
+        const schema = z.object({
+          experienceRequirement: z.string().nullable(),
+          turnoverRequirement: z.string().nullable(),
+          technicalRequirement: z.string().nullable(),
+        })
+        const { output, usage } = await generateText({
+          model,
+          system: AGENT_SYSTEM,
+          output: Output.object({ schema }),
+          prompt:
+            `Packages in this tender: ${list}.\n` +
+            `Rewrite these fields from the pages. For each, copy the tender's wording and then LIST EVERY PACKAGE's figure as "<package>: <value>" (all ${x.packages.length} packages, none skipped, no "e.g."), followed by the general conditions (period / financial years, who counts, certificates, net-worth, CA/UDIN where the tender states them). Plain text only: no page numbers, no surrounding quotation marks, no ellipses (...), no markdown. Return null for a field the pages do not state.\n` +
+            `- experienceRequirement: technical experience requirement (kWp/installations per package, period, client type, proof).\n` +
+            `- turnoverRequirement: turnover/MAAT per package plus net-worth and certification conditions.\n` +
+            `- technicalRequirement: one short line naming every package with its figure, e.g. "<package>: <value>; <package>: <value>".\n\n` +
+            `PAGES:\n` +
+            chosen.map(p => `=== PAGE ${p.page} ===\n${p.text.slice(0, 6000)}`).join('\n\n'),
+        })
+        opts.onUsage?.(usage)
+        notes.push(`per-package re-read: ${thin.join(', ')} -> ${thin.map(k => `${k}:${covered((output as any)[k])}/${x.packages.length}`).join(' ')}`)
+        for (const k of thin) {
+          const v = (output as any)[k] as string | null
+          if (v && v.trim() && covered(v) > covered((x as any)[k])) {
+            ;(x as any)[k] = v.trim()
+            notes.push(`${k} re-read to list every package`)
+          }
+        }
+      } catch (err: any) {
+        notes.push(`Per-package requirement pass failed: ${String(err?.message || err).slice(0, 120)}`)
+      }
+    }
+  }
+
   // Deterministic clean-up of formats the documents depend on.
   normalizeExtraction(x)
 
@@ -317,6 +376,19 @@ export async function validateAndFillExtraction(opts: {
 
 /** "17:00:00" -> "17:00 Hrs.", digits-only days/EMD, ISO dates only. */
 export function normalizeExtraction(x: TenderExtraction) {
+  // Strip control characters / garbled glyph bytes that PDF fonts (e.g. the rupee sign) sometimes leave behind.
+  const isJunk = (c: number) => (c < 32 && c !== 10 && c !== 13 && c !== 9) || (c >= 127 && c <= 159) || c === 0xfffd
+  const clean = (v: string) =>
+    Array.from(v)
+      .map(ch => (isJunk(ch.charCodeAt(0)) || ch === String.fromCharCode(9) ? ' ' : ch))
+      .join('')
+      .replace(/ {2,}/g, ' ')
+      .trim()
+  const walk = (o: any) => {
+    if (Array.isArray(o)) o.forEach((v, i) => (typeof v === 'string' ? (o[i] = clean(v)) : walk(v)))
+    else if (o && typeof o === 'object') for (const k of Object.keys(o)) typeof o[k] === 'string' ? (o[k] = clean(o[k])) : walk(o[k])
+  }
+  walk(x)
   // The model sometimes writes the literal word from the prompt ("Null", "N/A") instead of a real null.
   const EMPTYISH = /^\s*(null|none|n\/a|na|nil|not\s+(mentioned|specified|available|applicable|found)|-+)\s*\.?\s*$/i
   for (const k of Object.keys(x) as (keyof TenderExtraction)[]) {

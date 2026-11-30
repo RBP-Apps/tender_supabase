@@ -2,6 +2,7 @@ import { generateText, NoObjectGeneratedError, Output } from 'ai'
 import { createOpenAI } from '@ai-sdk/openai'
 import { NextResponse } from 'next/server'
 import { corrigendumExtractionSchema } from '@/lib/corrigendum-extraction-schema'
+import { sanitizeCorrigendumChanges } from '@/lib/corrigendum-sanitize'
 
 export const runtime = 'nodejs'
 export const maxDuration = 120
@@ -18,7 +19,10 @@ const INSTRUCTIONS =
   '3. Distinguish clearly between the Original Value / Condition and the Revised Value / Condition. If the original value is not mentioned in the text, use the provided Current Tender details or state "As per original NIT". ' +
   '4. Map changes to standard tender fields where applicable (e.g. "due" for submission deadline date, "bidDeadlineTime" for submission time, "corrigendumRef" for corrigendum title/date, "tenderFeePerPackage", "financialRequirementCr", "technicalRequirement", "value", etc.). Use "none" for non-scalar clauses, technical clarifications, or general condition updates. ' +
   '5. Flag high-impact changes (deadlines, EMD, eligibility, technical specs) as isCritical: true. ' +
-  '6. Never hallucinate or invent changes that are not in the document.'
+  '6. Never hallucinate or invent changes that are not in the document. ' +
+  '7. revisedValue is written straight into a tender field, so it must be the bare value: for "due" an exact date (YYYY-MM-DD); for "bidDeadlineTime" the exact clock time (e.g. 15:00 Hrs.) - emit a separate bidDeadlineTime change whenever the corrigendum states a time; for fees/validity/financial figures only the number. Never write words like "updated" or "as per new extension" in a mapped field - use "none" and put the explanation in description. ' +
+  '8. When the corrigendum revises the EMD / bid security per package, emit ONE change with targetField "packageEmd" and revisedValue listing every package exactly as "Package-1: 92; Package-2: 24; ..." (Rs. Lakh, digits only, every package of the revised table), originalValue listing the earlier amounts the same way when known. ' +
+  '9. Each numbered row of a corrigendum table is its own change; copy the REVISED clause content (amended table figures, amended periods) into revisedValue/description, not just "revised". Clauses the corrigendum says "Tender condition shall prevail" / unchanged are NOT changes.'
 
 export async function POST(request: Request) {
   const apiKey = process.env.OPENAI_API_KEY
@@ -93,7 +97,7 @@ export async function POST(request: Request) {
         },
       ],
     })
-    return NextResponse.json({ data: output })
+    return NextResponse.json({ data: { ...output, changes: sanitizeCorrigendumChanges(output.changes) } })
   } catch (err) {
     if (NoObjectGeneratedError.isInstance(err)) {
       return NextResponse.json(

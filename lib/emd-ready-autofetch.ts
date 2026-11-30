@@ -96,7 +96,10 @@ export function autoFetchEmdDetails(tender: Tender): EmdAutoFetchResult {
           descLower.includes('bid security') ||
           target === 'tenderfeeperpackage'
 
-        if (isEmd && change.revisedValue && change.revisedValue.trim()) {
+        // A per-package EMD table ("Package-1: 92; ...") or a fee change is not a single payable amount;
+        // the revised per-package EMDs are applied to the tender's packages instead (step 3 below).
+        const notAmount = target === 'packageemd' || target === 'tenderfeeperpackage' || !/\d/.test(change.revisedValue || '')
+        if (isEmd && !notAmount && change.revisedValue && change.revisedValue.trim()) {
           foundCorrEmd = {
             value: change.revisedValue.trim(),
             docName: corr.corrigendumNo || corr.fileName || `Corrigendum ${i + 1}`,

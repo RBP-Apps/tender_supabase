@@ -33,6 +33,7 @@ export const corrigendumChangeSchema = z.object({
       'technicalRequirement', // Technical requirement summary
       'bidValidityDays', // Bid validity days
       'workName', // Scope / name of work
+      'packageEmd', // Revised EMD per package: revisedValue = "Package-1: 92; Package-2: 24; ..." (Rs. Lakh, digits only)
       'none', // Non-scalar clause / general condition / clarification
     ])
     .describe('Which tender field this update maps to, or "none" if it is an unmapped clause or clarification'),

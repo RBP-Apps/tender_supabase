@@ -38,6 +38,7 @@ import { stagesList, useTenders } from '@/context/TenderContext'
 import { emptyBid, missingDocFields } from '@/lib/tender-docs'
 import { TenderExtraction } from '@/lib/tender-extraction-schema'
 import { CorrigendumExtraction } from '@/lib/corrigendum-extraction-schema'
+import { parsePackageValues } from '@/lib/corrigendum-sanitize'
 import { calculateTenderFeePlusGst } from '@/lib/fee-calculation'
 import { uploadToSupabaseBucket, STAGE_FOLDERS } from '@/lib/supabase-storage'
 
@@ -548,6 +549,18 @@ export function TenderModal({
         } else if (item.targetField === 'bidValidityDays') {
           updatedBid.bidValidityDays = item.revisedValue
           appliedNotes.push(`Validity Days -> ${item.revisedValue}`)
+        } else if (item.targetField === 'packageEmd') {
+          // "Package-1: 92; Package-2: 24" -> update each matching package's EMD (Rs. Lakh)
+          const pairs = parsePackageValues(item.revisedValue)
+          const norm = (s: string) => s.toLowerCase().replace(/region/g, '').replace(/[^a-z0-9]+/g, '')
+          let hit = 0
+          updatedBid.packages = (updatedBid.packages || []).map(p => {
+            const pair = pairs.find(q => norm(q.key) === norm(p.code) || norm(q.key) === norm(p.region) || norm(q.key).includes(norm(p.code)) || (norm(p.region).length > 3 && norm(q.key).includes(norm(p.region))))
+            if (!pair) return p
+            hit++
+            return { ...p, emdLakh: pair.lakh }
+          })
+          appliedNotes.push(`EMD revised for ${hit} package(s)`)
         } else if (item.targetField === 'workName') {
           updatedBid.workName = item.revisedValue
           appliedNotes.push(`Work Name updated`)

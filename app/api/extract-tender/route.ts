@@ -22,7 +22,13 @@ const INSTRUCTIONS =
   'For Test Report Compliance: provide a concise 3-5 line summary of exact test report requirements, standards (IS/IEC), accredited labs (NABL), report validity, and compliance conditions. ' +
   'For MAF Requirement: provide a concise 3-5 line summary of Manufacturer Authorization Form format, eligibility, validity, signatures/stamps, or "Not Required" if the document confirms this. ' +
   'For Experience Filed (Exact Requirement): preserve exact wording, numbers, percentages, project values, and eligibility conditions verbatim from the tender clauses. ' +
-  'For Turn Over (Turnover): preserve exact turnover criteria verbatim, distinguishing average annual turnover (MAAT) from individual year requirements.'
+  'When the requirement is given per package/lot/region in a table, list EVERY row of that table (all packages, none skipped or summarised as "etc."), then add the general conditions (period/financial years, which clients count e.g. government only, required certificates, exclusions, JV/consortium rules). ' +
+  'For Turn Over (Turnover): preserve exact turnover criteria verbatim, distinguishing average annual turnover (MAAT) from individual year requirements. List EVERY package row of the table, and also include the net-worth condition, the audited-statement block of years, and the CA/UDIN certification condition when the tender states them. ' +
+  'If the tender document is accompanied by amendments inside the same PDF, apply the amended value and say so. ' +
+  'If a fee table header says the amount is "including GST" / "inclusive of GST", then tenderFeePlusGst is that same amount marked inclusive (do NOT add GST again) and gstSection must describe the tender-fee GST statement, not unrelated cost benchmarks. ' +
+  'technicalComponents: list EVERY row of any "technical details of proposed components" / compliance / Format table (all items, one entry per item; where one item has several standards join them with " ; "). ' +
+  'technicalRequirement: short but complete (per-package figures or the cumulative figure the tender states). financialRequirementCr: the cumulative figure the tender states, otherwise the largest single package requirement. ' +
+  'Never output control characters or garbled symbols; write the rupee sign as "Rs." / "₹".'
 
 export async function POST(request: Request) {
   const apiKey = process.env.OPENAI_API_KEY
