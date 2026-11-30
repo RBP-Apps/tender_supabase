@@ -468,6 +468,35 @@ Follow all rules of the MASTER SYSTEM PROMPT. Ground every field strictly in the
         }
       }
 
+      // Deterministic net: a prescribed bidder format with a "Test report submitted/enclosed (Yes/No)"
+      // column means test reports are expected -> MANDATORY, cited on that format's own page.
+      {
+        const TR_RE = /test\s*reports?(?:\s*\(s\))?[\s\S]{0,200}?(?:submitted|attached|enclosed|furnished|provided)[\s\S]{0,120}?\(?\s*yes\s*\/?\s*(?:or\s*)?no\s*\)?|test\s*reports?(?:\s*\(s\))?\s*\(\s*yes\s*\/?\s*(?:or\s*)?no\s*\)/i
+        const tenderDocNames = new Set(evidence.docs.filter(d => d.role === 'tender').map(d => d.docName))
+        const cur: any = output.testReport
+        if (!(cur?.status === 'MANDATORY' && cur?.verificationStatus === 'VERIFIED_FROM_DOCUMENT' && quoteVerified(cur?.originalDocumentEvidence, cur?.pageNumber))) {
+          for (const c of readableChunks) {
+            if (!c.pageNumber || !tenderDocNames.has(c.docName)) continue
+            const flat = c.content.replace(/[|\s]+/g, ' ')
+            const m = flat.match(TR_RE)
+            if (!m) continue
+            const quote = m[0].trim()
+            if (!quoteOnPage(quote, c.content)) continue
+            output.testReport = {
+              ...(output.testReport as any),
+              status: 'MANDATORY',
+              verificationStatus: 'VERIFIED_FROM_DOCUMENT',
+              confidence: 'high',
+              originalDocumentEvidence: quote,
+              pageNumber: `Page ${c.pageNumber}`,
+              finalAnswer: 'Yes - test reports are required (the prescribed technical-details format asks the bidder to state whether a test report is submitted).',
+              missingInformation: 'None',
+            } as any
+            break
+          }
+        }
+      }
+
       const finalAudit: SampleRequirementsAudit = {
         mafLetter: formatFieldAudit(output.mafLetter),
         testReport: formatFieldAudit(output.testReport),
