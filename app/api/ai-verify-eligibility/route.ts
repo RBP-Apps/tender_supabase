@@ -547,6 +547,19 @@ Produce the structured eligibility evaluation. List EVERY individual eligibility
       }
     }
 
+    // A generic "Financial Eligibility" row that only restates "the bidder must meet the financial criteria"
+    // (no figures) is redundant once the specific turnover and net-worth rows both exist.
+    {
+      const has = (re: RegExp) => (breakdown as any[]).some(r => re.test(String(r.criteriaName || '')))
+      if (has(/turnover|\bmaat\b/i) && has(/net[\s-]*worth/i)) {
+        for (let i = breakdown.length - 1; i >= 0; i--) {
+          const r: any = breakdown[i]
+          const n = String(r.criteriaName || '')
+          if (/financial/i.test(n) && !/turnover|maat|net[\s-]*worth/i.test(n) && !/\d[\d,.]*\s*(crore|cr\b|lakh|lac)/i.test(String(r.tenderRequirement || ''))) breakdown.splice(i, 1)
+        }
+      }
+    }
+
     const unverifiedQuotes = breakdown.filter((r: any) => r.tenderSourceQuote && !r.tenderQuoteVerified).length
     if (unverifiedQuotes > 0) {
       warnings.push(`${unverifiedQuotes} tender requirement quote(s) returned by the AI were not found on the cited tender page.`)
