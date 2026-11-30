@@ -127,6 +127,13 @@ export function mapSectionChunks(
   const map = buildTenderMap(tenderChunks.map(c => ({ page: c.pageNumber as number, text: c.content.replace(/\s+/g, ' ').trim() })))
   const wanted = new Set<number>()
   for (const s of sections) map.sections[s].pages.slice(0, limit).forEach(p => wanted.add(p))
+  // Prescribed formats / annexures that are about test reports or technical compliance (e.g. a
+  // "Technical details of proposed components - test report submitted Yes/No" format) are demands
+  // too, even if their keyword count is too low to make the section's top pages.
+  if (sections.includes('sampleTest')) {
+    const COMPLIANCE_TITLE = /(technical|compliance|components?|test\s*report|quality|certification|standards?|specification)/i
+    map.annexures.filter(a => COMPLIANCE_TITLE.test(a.title)).slice(0, 4).forEach(a => a.pages.slice(0, 2).forEach(p => wanted.add(p)))
+  }
   return tenderChunks.filter(c => wanted.has(c.pageNumber as number))
 }
 
