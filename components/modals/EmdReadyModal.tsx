@@ -154,11 +154,13 @@ export function EmdReadyModal({
   const [selfAccount, setSelfAccount] = useState<BankAccountDetails>(initialSelfAccount)
   // Package selection / fee toggle (unset selection = all packages, fee included: legacy behaviour)
   const emdPackages = (tender.bid?.packages || []).filter(p => p.emdLakh && parseFloat(p.emdLakh) > 0)
-  const [selPkgCodes, setSelPkgCodes] = useState<string[]>(
-    tender.emdReady?.selectedPackageCodes?.length
-      ? tender.emdReady.selectedPackageCodes
-      : emdPackages.map(p => p.code)
-  )
+  const [selPkgCodes, setSelPkgCodes] = useState<string[]>(() => {
+    // Only restore saved codes that still exist among the EMD-bearing packages (tender may have been re-extracted)
+    const valid = (Array.isArray(tender.emdReady?.selectedPackageCodes) ? tender.emdReady!.selectedPackageCodes! : []).filter(
+      c => emdPackages.some(p => p.code === c)
+    )
+    return valid.length ? valid : emdPackages.map(p => p.code)
+  })
   const [emdPlusFee, setEmdPlusFee] = useState<boolean>(tender.emdReady?.emdPlusFee !== false)
   const [pkgSource, setPkgSource] = useState<string | null>(null)
   const recomputeEmd = (codes: string[], plusFee: boolean) => {
@@ -880,6 +882,8 @@ Format your response in structured markdown:
         date: date.trim(),
         remarks: remarks.trim(),
         generatedDocument: savedDocInfo,
+        selectedPackageCodes: emdPackages.length ? selPkgCodes : undefined,
+        emdPlusFee,
       }
 
       const updatedTender: Tender = {

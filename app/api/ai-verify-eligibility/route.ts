@@ -3,7 +3,7 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { generateObject } from 'ai'
 import { z } from 'zod'
 import { DocumentPageChunk } from '@/types/document-understanding'
-import { loadTenderEvidence, hybridRetrieve, mapSectionChunks, documentClauseExtracts, DOC_CLAUSE_RULES, findDocumentDemand, findFinancialDemand } from '@/lib/tender-evidence'
+import { loadTenderEvidence, hybridRetrieve, mapSectionChunks, documentClauseExtracts, DOC_CLAUSE_RULES, findDocumentDemand, findFinancialDemand, formatPackageAmounts, findExperienceDemand, findExperienceClause, findChecklistLine, parseBidderProjects, compareExperience } from '@/lib/tender-evidence'
 import { ensureDocumentIndexed, pagesToChunks } from '@/lib/document-index-store'
 import { retrieveContextForQuery } from '@/lib/document-retrieval-engine'
 import { normQuote, quoteOnPage } from '@/lib/document-verifier'
@@ -497,18 +497,26 @@ Produce the structured eligibility evaluation. List EVERY individual eligibility
       for (const f of fin) {
         const demand = findFinancialDemand(readableTender, evidence.docs, f.kind)
         if (!demand) continue
-        const requirement = demand.amendedText
-          ? `${demand.text}\n\nAs amended by corrigendum p.${demand.amendedPage}: ${demand.amendedText}`
-          : demand.text
+        // a per-package table is carried as a clean complete list; text that cannot be read reliably stays verbatim
+        const tidy = (t: string) => (f.kind === 'turnover' ? formatPackageAmounts(t) : null)
+        const baseText = tidy(demand.text) ? `Turnover (MAAT) required, package-wise: ${tidy(demand.text)}` : demand.text
+        const amendText = demand.amendedText ? (tidy(demand.amendedText) ? `package-wise: ${tidy(demand.amendedText)}` : demand.amendedText) : ''
+        const requirement = amendText
+          ? `${baseText}\n\nAs amended by corrigendum p.${demand.amendedPage}: ${amendText}`
+          : baseText
+        const cleanList = f.kind === 'turnover' && !!tidy(demand.text)
         const rows = (breakdown as any[]).filter(r => f.nameRe.test(String(r.criteriaName || '')))
         const weak = (t: unknown) => {
           const s = String(t || '').trim()
           const hasFigure = (x: string) => /\d[\d,.]*\s*(crore|cr\b|lakh|lac)/i.test(x)
           // generic sentence ("must fulfil the financial criteria") while the clause that states the figures exists
-          const lacksFigures = f.kind === 'turnover' && hasFigure(demand.text) && !hasFigure(s)
+          const figVals = (x: string) => Array.from(x.matchAll(/(\d[\d\s.,]*?)\s*(crore|cr\b|lakh|lac)/gi)).map(m => `${parseFloat(m[1].replace(/[\s,]/g, ''))}${/^l/i.test(m[2]) ? 'L' : 'C'}`)
+          const have = new Set(figVals(s))
+          // the model's figure differs from / misses the tender's own (e.g. it kept a header figure, not the full clause)
+          const lacksFigures = f.kind === 'turnover' && hasFigure(demand.text) && (!hasFigure(s) || !figVals(demand.text).every(v => have.has(v)))
           return !s || /not\s+specified|not\s+stated|not\s+mentioned/i.test(s) || (s.length < 60 && demand.text.length > s.length) || lacksFigures
         }
-        if (f.kind === 'turnover' && weak(ai.turnoverCheck?.required)) turnoverRequiredOverride = requirement
+        if (f.kind === 'turnover' && (cleanList || weak(ai.turnoverCheck?.required))) turnoverRequiredOverride = requirement
         if (rows.length) {
           for (const r of rows) {
             if (!weak(r.tenderRequirement)) continue
@@ -561,6 +569,61 @@ Produce the structured eligibility evaluation. List EVERY individual eligibility
       }
     }
 
+    // Document rows quote the ONE numbered checklist line that demands the document (not a window spanning
+    // neighbouring checklist rows, nor an unrelated undertaking elsewhere); a listed checklist document is mandatory.
+    if (tenderTextAvailable) {
+      for (const r of breakdown as any[]) {
+        const rules = DOC_CLAUSE_RULES.filter(x => x.tender.test(String(r.criteriaName || '')))
+        if (rules.length !== 1) continue
+        const line = findChecklistLine(readableTender, evidence.docs, rules[0])
+        if (!line) continue
+        const cur = normQuote(String(r.tenderSourceQuote || ''))
+        if (cur && normQuote(line.quote).includes(cur) && String(r.tenderSourcePage) === String(line.page)) { r.isMandatory = true; continue }
+        r.tenderRequirement = line.quote
+        r.tenderSourceQuote = line.quote
+        r.tenderSourceDocument = line.docName
+        r.tenderSourcePage = String(line.page)
+        r.tenderQuoteVerified = readableTender.some(c => c.pageNumber === line.page && c.docName === line.docName && quoteOnPage(line.quote, c.content))
+        r.isMandatory = true
+      }
+    }
+
+    // Experience: carry the tender's capacity / count / years conditions verbatim and, for per-package minimums,
+    // compare them with project capacities that are actually readable in the bidder's documents.
+    const EXP_NAME = /experience|similar\s+work|past\s+work|installation/i
+    let expRequiredOverride: string | undefined
+    let expCmp: { text: string; short: string } | null = null
+    if (tenderTextAvailable) {
+      const expRows = (breakdown as any[]).filter(r => EXP_NAME.test(String(r.criteriaName || '')) && r.evidenceSituation !== 'requirement-not-in-tender')
+      const expDemand = findExperienceDemand(readableTender, evidence.docs)
+      const expClause = findExperienceClause(readableTender, evidence.docs)
+      const COND = /\d+(?:\.\d+)?\s*(?:MWp?|kWp?)\b|out\s+of/i
+      const lacksCond = (t: unknown) => !!expClause && COND.test(expClause.text) && !COND.test(String(t || ''))
+      if (expClause && !expDemand) {
+        if (lacksCond(ai.experienceCheck?.required)) expRequiredOverride = expClause.text
+        for (const r of expRows) {
+          if (!lacksCond(r.tenderRequirement)) continue
+          r.tenderRequirement = expClause.text
+          r.tenderSourceQuote = expClause.quote
+          r.tenderSourceDocument = expClause.docName
+          r.tenderSourcePage = String(expClause.page)
+          r.tenderQuoteVerified = readableTender.some(c => c.pageNumber === expClause.page && c.docName === expClause.docName && quoteOnPage(expClause.quote, c.content))
+        }
+      }
+      if (expDemand) {
+        const list = expDemand.packages.map(x => `${x.pkg}: ${x.kwp.toLocaleString('en-IN')} kWp${x.installations ? ` / ${x.installations} installation(s)` : ''}`).join('; ')
+        expRequiredOverride = `${ai.experienceCheck?.required || expClause?.text || 'Technical experience'} Package-wise minimum aggregate capacity: ${list}.`
+        expCmp = compareExperience(expDemand, parseBidderProjects(bidderChunks))
+        if (expCmp) {
+          for (const r of expRows) {
+            r.comparisonResult = `${r.comparisonResult ? String(r.comparisonResult).trim() + ' ' : ''}${expCmp.text}`
+            // never upgraded from here: the status stays as the evidence verification left it
+            if (r.status === 'Pass' && !r.bidderQuoteVerified) r.status = 'Under Review'
+          }
+        }
+      }
+    }
+
     // turnoverCheck / experienceCheck are summaries of the matching breakdown rows: they can never disagree with them.
     const reconcile = (check: typeof ai.turnoverCheck, nameRe: RegExp) => {
       const rows = (breakdown as any[]).filter(r => nameRe.test(String(r.criteriaName || '')) && r.evidenceSituation !== 'requirement-not-in-tender')
@@ -578,7 +641,14 @@ Produce the structured eligibility evaluation. List EVERY individual eligibility
       return out
     }
     const turnoverCheckFinal = reconcile(turnoverRequiredOverride ? { ...ai.turnoverCheck, required: turnoverRequiredOverride } : ai.turnoverCheck, /turnover|\bmaat\b/i)
-    const experienceCheckFinal = reconcile(ai.experienceCheck, /experience|similar\s+work|past\s+work|installation/i)
+    const experienceBase = reconcile(expRequiredOverride && ai.experienceCheck ? { ...ai.experienceCheck, required: expRequiredOverride } : ai.experienceCheck, EXP_NAME)
+    const experienceCheckFinal = expCmp && experienceBase
+      ? {
+          ...experienceBase,
+          notes: `${experienceBase.notes ? experienceBase.notes.trim() + ' ' : ''}${expCmp.text}`,
+          shortfallOrSurplus: expCmp.short,
+        }
+      : experienceBase
 
     const unverifiedQuotes = breakdown.filter((r: any) => r.tenderSourceQuote && !r.tenderQuoteVerified).length
     if (unverifiedQuotes > 0) {

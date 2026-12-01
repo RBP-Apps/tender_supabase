@@ -656,7 +656,7 @@ export function mapDbRowToTender(row: any): Tender {
         if (!emdReady.generatedDocument && parsedEmd.generatedDocument) {
           emdReady.generatedDocument = parsedEmd.generatedDocument
         }
-        if (parsedEmd.selectedPackageCodes) emdReady.selectedPackageCodes = parsedEmd.selectedPackageCodes
+        if (Array.isArray(parsedEmd.selectedPackageCodes)) emdReady.selectedPackageCodes = parsedEmd.selectedPackageCodes
         if (typeof parsedEmd.emdPlusFee === 'boolean') emdReady.emdPlusFee = parsedEmd.emdPlusFee
       } else {
         emdReady = parsedEmd

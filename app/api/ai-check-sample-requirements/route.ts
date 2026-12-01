@@ -401,6 +401,8 @@ Independently analyze the 4 document requirements:
 3. BIS Certificate (Bureau of Indian Standards / CRS Scheme / Compulsory Registration)
 4. Product Sample (Physical prototype unit submission / sample testing / testing cell receipt)
 
+5. Other documents (otherDocuments): the tender's own checklist / list of documents to be submitted names more documents than the four above (registration certificates, PAN/GST, net-worth / turnover / experience certificates, ITRs, affidavits, undertakings, declarations, OEM certificates, data sheets, signed copy of the tender, prescribed annexures/formats, etc.). Return ONE row for EVERY such checklist / eligibility-clause line that is NOT one of the four documents above - do not summarise several lines into one and do not stop after a few. Use the checklist serial number or clause number in clauseOrSection, the physical PDF page marker (the "PAGE:" number, not the printed page footer) in pageNumber, and copy evidenceQuote CHARACTER FOR CHARACTER from the passage (no paraphrase, no ellipsis). Use requirement "Conditional" for lines that only apply in some cases (e.g. "in case of dealer").
+
 Follow all rules of the MASTER SYSTEM PROMPT. Ground every field strictly in the extracted passages. If not in the document, return "NOT AVAILABLE IN THE PROVIDED DOCUMENT." Never invent clauses or page numbers.
 `
 

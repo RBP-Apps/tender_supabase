@@ -121,9 +121,11 @@ export function autoFetchEmdDetails(tender: Tender): EmdAutoFetchResult {
       const packages = tender.bid?.packages || []
       const selCodes = tender.emdReady?.selectedPackageCodes
       const hasSel = Array.isArray(selCodes) && selCodes.length > 0
-      const pkgsWithEmd = packages.filter(
-        p => p.emdLakh && parseFloat(p.emdLakh) > 0 && (!hasSel || selCodes!.includes(p.code))
-      )
+      const withEmd = packages.filter(p => p.emdLakh && parseFloat(p.emdLakh) > 0)
+      const selMatched = hasSel ? withEmd.filter(p => selCodes!.includes(p.code)) : []
+      // A saved selection that matches no current package (stale codes) is ignored rather than silently
+      // falling through to the tender-fee-only branch.
+      const pkgsWithEmd = selMatched.length ? selMatched : withEmd
       const addFee = tender.emdReady?.emdPlusFee !== false
 
       if (pkgsWithEmd.length > 0) {
@@ -139,7 +141,7 @@ export function autoFetchEmdDetails(tender: Tender): EmdAutoFetchResult {
         amountStatus = 'auto-fetched'
         amountSource = feeRupees
           ? `Tender: EMD ${inr(emdRupees)} + Bid Document Fee incl. GST ${inr(feeRupees)} = ${inr(emdRupees + feeRupees)} (single transaction – edit if this tender pays them separately)`
-          : hasSel
+          : selMatched.length
             ? `Selected package(s) ${pkgsWithEmd.map(p => p.code || 'Pkg').join(', ')}: EMD ${inr(emdRupees)}${addFee ? '' : ' (tender fee paid separately)'}`
             : 'Original Tender Bid Packages (NIT Document)'
         pageClauseRef = `Package(s): ${pkgsWithEmd.map(p => `${p.code || 'Pkg'} (${p.emdLakh}L)`).join(', ')}${feeRupees ? ` + fee ${inr(feeRupees)}` : ''}`

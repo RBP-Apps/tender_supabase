@@ -8,7 +8,8 @@ import type { PageText } from '@/lib/tender-validation-agent'
 export type SectionKey = 'eligibility' | 'emdFee' | 'checklist' | 'sampleTest' | 'technicalSpec' | 'datesSubmission' | 'paymentTerms' | 'documentClauses'
 
 // "Annexure-03", "Annexure K", "Format-7", "Schedule B", "Appendix-2", "Proforma 4"
-const LABEL_RE = /\b(annexure|annex|format|schedule|appendix|proforma|pro-forma)[\s\-–:._]*(?:no\.?\s*)?(\d{1,2}|[A-Za-z])(?![A-Za-z0-9])/i
+// Ids may be numbers, roman numerals ("Annexure - IV") or letters; pdf.js often turns the dash into U+FFFD.
+const LABEL_RE = /\b(annexure|annex|format|schedule|appendix|proforma|pro-forma)[\s\-–—:._�]*(?:no\.?\s*)?(\d{1,2}|[IVXivx]{1,4}|[A-Za-z])(?![A-Za-z0-9])/i
 
 export interface AnnexureEntry {
   label: string // e.g. "Annexure-03", "Format-07", "Annexure-K"
@@ -82,13 +83,21 @@ export function buildTenderMap(pages: PageText[]): TenderMap {
     const low = p.text.toLowerCase()
     if ((low.match(/annexure|format-|format \d/g) || []).length > 6) continue // table of contents / list page
     const head = p.text.slice(0, 300)
-    const m = LABEL_RE.exec(head)
+    // first VALID label in the head ("SECTION-5 ANNEXURES, FORMS  ANNEXURE – I" must skip the plural "ANNEXURES")
+    const headRe = new RegExp(LABEL_RE.source, 'gi')
+    let m: RegExpExecArray | null = null
+    let hm: RegExpExecArray | null
+    while ((hm = headRe.exec(head))) {
+      const hid = hm[2]
+      if (!/^\d+$/.test(hid) && hid !== hid.toUpperCase()) continue // lowercase letters/numerals are ordinary prose ("format a ...")
+      // a letter id must be separated from the keyword ("ANNEXURE-K", "Annexure K"), else it is just a plural ("FORMATS", "ANNEXURES")
+      if (/^[A-Za-z]$/.test(hid) && hm[0].length === hm[1].length + 1) continue
+      m = hm
+      break
+    }
     if (!m) continue
     const kind = m[1].toLowerCase().replace(/^pro-?forma$/, 'proforma').replace(/^annex$/, 'annexure')
     const id = m[2]
-    if (/^[a-z]$/.test(id)) continue // a lowercase letter is ordinary prose ("format a ..."), not a label
-    // a letter id must be separated from the keyword ("ANNEXURE-K", "Annexure K"), else it is just a plural ("FORMATS", "ANNEXURES")
-    if (/^[A-Za-z]$/.test(id) && m[0].length === m[1].length + 1) continue
     const isNum = /^\d+$/.test(id)
     const norm = isNum ? String(Number(id)) : id.toUpperCase()
     const key = `${kind}-${norm}`
@@ -119,7 +128,7 @@ export function annexurePages(map: TenderMap, text: string): number[] {
   while ((m = re.exec(text))) {
     const kind = m[1].toLowerCase().replace(/^pro-?forma$/, 'proforma').replace(/^annex$/, 'annexure')
     const id = /^\d+$/.test(m[2]) ? String(Number(m[2])) : m[2].toUpperCase()
-    if (/^[a-z]$/.test(m[2])) continue
+    if (!/^\d+$/.test(m[2]) && m[2] !== m[2].toUpperCase()) continue
     const hit = map.annexures.find(a => a.key === `${kind}-${id}`)
     if (hit) return hit.pages
   }
