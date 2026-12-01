@@ -332,7 +332,8 @@ ABSOLUTE RULES:
    - "Insufficient Information": the tender requirements could not be read, or key bidder documents are unreadable / ambiguous.
 6. If two tender clauses give different values (e.g. original vs corrigendum), report both with pages and do not choose one unless the tender states precedence.
 7. A requirement spread over several pages (e.g. a table continued on the next page) must include rows from ALL those pages.
-8. DOCUMENT CLAUSES ARE SEPARATE CRITERIA. Whenever the passages say the bidder must submit / attach / upload a document (e.g. BIS licence, test reports, MAF / manufacturer authorisation, registration, GST/PAN, affidavit, undertaking, ISO, experience or financial certificates), create ONE criteria row per such document (criteriaName = the document, tenderSourceQuote = the clause line, isMandatory = true when the tender says must/shall/mandatory/compulsory). Do not merge them into the turnover or experience rows and do not skip them. If ONE clause asks for several documents (e.g. "test reports and valid BIS licence") make a SEPARATE row for each document, with the same clause as its quote. Read the "[DOCUMENT CLAUSES …]" extracts line by line: every extract that demands a bidder document (BIS licence, MAF / manufacturer authorisation, test report, GST/PAN, affidavit …) must appear as its own row, and none may be left out. Judge each against the bidder documents (requirement-satisfied only with a verified bidder quote; document-not-uploaded if no matching bidder document).`
+8. DOCUMENT CLAUSES ARE SEPARATE CRITERIA. Whenever the passages say the bidder must submit / attach / upload a document (e.g. BIS licence, test reports, MAF / manufacturer authorisation, registration, GST/PAN, affidavit, undertaking, ISO, experience or financial certificates), create ONE criteria row per such document (criteriaName = the document, tenderSourceQuote = the clause line, isMandatory = true when the tender says must/shall/mandatory/compulsory). Do not merge them into the turnover or experience rows and do not skip them. If ONE clause asks for several documents (e.g. "test reports and valid BIS licence") make a SEPARATE row for each document, with the same clause as its quote. Read the "[DOCUMENT CLAUSES …]" extracts line by line: every extract that demands a bidder document (BIS licence, MAF / manufacturer authorisation, test report, GST/PAN, affidavit …) must appear as its own row, and none may be left out. Judge each against the bidder documents (requirement-satisfied only with a verified bidder quote; document-not-uploaded if no matching bidder document).
+9. EXPERIENCE / CAPACITY COMPARISON. When the tender states experience as capacity / number of installations / value (possibly per package), compare each bidder work order or completion certificate with the stated minimum: give the bidder's capacity and project type (e.g. on-grid vs off-grid, rooftop vs ground-mounted) and say whether the tender's wording of "similar work" covers that type. If the tender gives different minimums per package, state which packages the bidder's best work meets and which it does not. Never write that a figure "exceeds any reasonable threshold" - compare only with a threshold quoted from the tender. experienceCheck.status and the experience row's status MUST agree.`
 
     const userText = `TENDER DOCUMENT STATUS: ${tenderDocStatus}
 
@@ -560,6 +561,25 @@ Produce the structured eligibility evaluation. List EVERY individual eligibility
       }
     }
 
+    // turnoverCheck / experienceCheck are summaries of the matching breakdown rows: they can never disagree with them.
+    const reconcile = (check: typeof ai.turnoverCheck, nameRe: RegExp) => {
+      const rows = (breakdown as any[]).filter(r => nameRe.test(String(r.criteriaName || '')) && r.evidenceSituation !== 'requirement-not-in-tender')
+      if (!rows.length || !check) return check
+      const st = rows.some(r => r.status === 'Fail') ? 'Fail'
+        : rows.some(r => r.status === 'Under Review' || r.status === 'Pending') ? 'Under Review'
+        : 'Pass'
+      const out = { ...check, status: st as typeof check.status }
+      if (st !== check.status) out.notes = `${check.notes ? check.notes + ' ' : ''}[Status aligned with the criteria rows: ${st}.]`.trim()
+      // note written without the tender's figures ("unspecified requirement", "reasonable threshold") is ungrounded
+      if (/unspecified|reasonable|not\s+specified/i.test(out.notes || '') && /\d/.test(out.required || '')) {
+        out.notes = `Compared against the tender's stated requirement (see criteria row); submitted: ${out.submitted || 'see criteria row'}.`
+      }
+      if (!/\d/.test(out.required || '') &&/\d/.test(String(rows[0].tenderRequirement || ''))) out.required = String(rows[0].tenderRequirement)
+      return out
+    }
+    const turnoverCheckFinal = reconcile(turnoverRequiredOverride ? { ...ai.turnoverCheck, required: turnoverRequiredOverride } : ai.turnoverCheck, /turnover|\bmaat\b/i)
+    const experienceCheckFinal = reconcile(ai.experienceCheck, /experience|similar\s+work|past\s+work|installation/i)
+
     const unverifiedQuotes = breakdown.filter((r: any) => r.tenderSourceQuote && !r.tenderQuoteVerified).length
     if (unverifiedQuotes > 0) {
       warnings.push(`${unverifiedQuotes} tender requirement quote(s) returned by the AI were not found on the cited tender page.`)
@@ -602,7 +622,8 @@ Produce the structured eligibility evaluation. List EVERY individual eligibility
         scoreDetail,
         summary: finalSummary,
         criteriaBreakdown: breakdown,
-        ...(turnoverRequiredOverride ? { turnoverCheck: { ...ai.turnoverCheck, required: turnoverRequiredOverride } } : {}),
+        turnoverCheck: turnoverCheckFinal,
+        experienceCheck: experienceCheckFinal,
         insufficientInfoNotes: [ai.insufficientInfoNotes, ...warnings].filter(Boolean).join(' ') || undefined,
         evidenceAudit: {
           tenderDocument: tenderDocStatus,
@@ -613,7 +634,7 @@ Produce the structured eligibility evaluation. List EVERY individual eligibility
         verifiedAt: new Date().toISOString(),
         tenderRequirements: {
           turnover: turnoverRequiredOverride || ai.turnoverCheck?.required,
-          experience: ai.experienceCheck?.required,
+          experience: experienceCheckFinal?.required,
         },
       },
       usage: usage.toJSON(),
